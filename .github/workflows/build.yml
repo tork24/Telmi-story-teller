@@ -1,12 +1,12 @@
 # Build Telmi OS and publish the zips in the GitHub releases.
 # - push on main: the "dev" pre-release is replaced by the new build
-# - push of a tag v*: a release with this name is created
+# - push of a tag (the version, e.g. 1.10.4-flam): a release with this name is created
 name: Build Telmi OS
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['[0-9]*']
   workflow_dispatch:
 
 permissions:
