@@ -1,0 +1,47 @@
+# Build Telmi OS and publish the zips in the GitHub releases.
+# - push on main: the "dev" pre-release is replaced by the new build
+# - push of a tag v*: a release with this name is created
+name: Build Telmi OS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD:/root/workspace" aemiii91/miyoomini-toolchain:latest \
+            /bin/bash -c "source /root/.bashrc; cd /root/workspace; mkdir -p cache; make clean; make release"
+          ls -l release
+
+      - name: Publish the dev pre-release
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete dev --cleanup-tag --yes || true
+          gh release create dev release/*.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Dev build" \
+            --notes "Last build of the main branch (${GITHUB_SHA::7}). TelmiOS_*.zip: full install, TelmiOS_*-update.zip: update."
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/*.zip --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" release/*.zip --clobber
