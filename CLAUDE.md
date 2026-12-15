@@ -201,3 +201,30 @@ Lecteur MP3 avec mode "player" et mode "albums".
 | `colorPurple` | (37, 16, 58) |
 | `colorOrange` | (255, 181, 0) |
 | `colorRed` | (238, 45, 0) |
+
+## Histoires Flam (Lunii)
+
+Les histoires Flam déchiffrées sont importées par Telmi Sync (`ConvertFolderFlam.js`) puis **exécutées telles quelles** : leurs scripts Lua 5.4 tournent dans un interpréteur embarqué, et le framework d'interface de la Flam (LVGL) est remplacé par une réimplémentation Lua qui dessine avec SDL.
+
+**Structure sur la SD** (`/mnt/SDCARD/Stories/<dir>/`) : en plus de `metadata.json`, `nodes.json` (graphe minimal, non utilisé), `title.png` et `title.mp3` :
+- `flam/main.lua`, `flam/script/*.lua` — scripts de l'histoire (leur présence = histoire Flam)
+- `images/**.png` — images `.lif` converties, à la résolution Flam (320x240, affichées x2)
+- `audios/**.mp3`
+
+**Code** :
+| Fichier | Rôle |
+|---------|------|
+| `src/storyTeller/lua/` | Sources Lua 5.4.7 non modifiées (compilées via `SOURCES := lua` dans le Makefile) |
+| `src/storyTeller/flam_reader.h` | Interpréteur + API `host` (dessin, texte, audio, écran) exposée au Lua. Coordonnées en unités Flam (320x240), x2 à l'affichage |
+| `src/storyTeller/stories_reader.h` | Lance `flam_start()` sur OK si `flam/main.lua` existe, puis délègue boutons / update / save |
+| `src/storyTeller/res/flam/boot.lua` | Émulation de l'hôte Flam (`audio`, `progression`, `state`, `context_menu`, `goto_library`, timers), rendu, menu, sauvegardes |
+| `src/storyTeller/res/flam/global.lua` | Remplace le module `global` de la Flam (même API, même logique audio différée de 500 ms) |
+| `src/storyTeller/res/flam/*.lua` | Modules d'interface (`audio-player_1_0_0`, `list-choice_1_0_0`, `image-choice_1_0_0`, `title-card`, `title-screen`, `modal-info_0_9_0`, `horizontal-notification`, `collection`, `detail`, `full-screen-image`, `chapterView`, `dialog_1_0_0`, `list-quiz`, `thread`, `dialog-interactive`, `composer`, `note`). Module inconnu → écran `unsupported.lua` |
+
+Chaque module expose `create(args)` (ou `display`), `render()`, `key(key)` (retourne `true` si géré), `clean()` et optionnellement `update(now)`. Le rendu est fait uniquement quand `FLAM.invalidate()` a été appelé.
+
+**Boutons** : gauche/droite (et haut/bas) = molette, A/B = clic, X/Y = retour (`back_callback`), MENU = menu latéral (`context_menu` + « Quitter l'histoire »), START/SELECT = pause audio. Dans le lecteur audio, A met aussi en pause.
+
+**Sauvegardes** : `/mnt/SDCARD/Saves/Flam/<dir>/state.lua` (table `state`) et `progression_<nom>.lua` (`progression.save/load`, ex. chapitres écoutés).
+
+**Débogage** : les erreurs Lua sont toujours écrites dans `/mnt/SDCARD/.tmp_update/logs/flam.log` (la sortie standard de `storyTeller` n'est pas enregistrée). Créer le fichier `/mnt/SDCARD/.tmp_update/res/flam/debug` pour y ajouter les logs détaillés (`print` des scripts compris). Une erreur Lua affiche un écran d'erreur, puis un bouton ramène à la liste.

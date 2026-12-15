@@ -18,6 +18,7 @@
 #include "./array_helper.h"
 #include "./time_helper.h"
 #include "./logs_helper.h"
+#include "./flam_reader.h"
 
 #define SYSTEM_RESOURCES "/mnt/SDCARD/.tmp_update/res/"
 #define STORIES_RESOURCES "/mnt/SDCARD/Stories/"
@@ -85,6 +86,21 @@ static void (*callback_stories_nightMode)(void);
 static void (*callback_stories_reset)(void);
 
 static void (*callback_stories_audio_hook)(void);
+
+// Flam stories: returns to the stories list once the Flam story asked to leave.
+bool stories_flamCheckExit(void) {
+    if (flam_isActive() && flam_isExitRequested()) {
+        flam_stop();
+        callback_stories_reset();
+        return true;
+    }
+    return false;
+}
+
+void stories_flamKey(const char *key) {
+    flam_key(key);
+    stories_flamCheckExit();
+}
 
 int stories_getStoryIndex(char* name) {
     int min = 0, max = storiesCount;
@@ -1036,6 +1052,10 @@ void stories_up(void) {
         return;
     }
 
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_UP);
+    }
+
     if (storyAutoplay || storiesNightModePlaying) {
         stories_showTimeline();
     } else {
@@ -1048,6 +1068,10 @@ void stories_up(void) {
 void stories_down(void) {
     if (storiesCount == 0) {
         return;
+    }
+
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_DOWN);
     }
 
     if (storyAutoplay || storiesNightModePlaying) {
@@ -1079,6 +1103,10 @@ void stories_next(void) {
         return;
     }
 
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_RIGHT);
+    }
+
     if (storyAutoplay || storiesNightModePlaying) {
         stories_rewind(10);
         stories_showTimeline();
@@ -1096,6 +1124,10 @@ void stories_previous(void) {
         return;
     }
 
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_LEFT);
+    }
+
     if (storyAutoplay || storiesNightModePlaying) {
         stories_rewind(-10);
         stories_showTimeline();
@@ -1109,6 +1141,10 @@ void stories_previous(void) {
 }
 
 void stories_forceRefreshScreen(void) {
+    if (flam_isActive()) {
+        return flam_forceRefreshScreen();
+    }
+
     if (applock_isLockRecentlyChanged() || applock_isUnlocking() || app_volume_isShowed() || app_brightness_isShowed()) {
         display_setScreen(true);
     } else {
@@ -1120,6 +1156,10 @@ void stories_forceRefreshScreen(void) {
 void stories_menu(void) {
     if (storiesCount == 0 || storiesNightModePlaying) {
         return;
+    }
+
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_MENU);
     }
 
     if (storyActionKey[0] == '\0') {
@@ -1139,12 +1179,25 @@ void stories_ok() {
         return;
     }
 
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_OK);
+    }
+
     if (storiesNightModePlaying) {
         stories_showTimeline();
         return;
     }
 
     if (storyActionKey[0] == '\0') {
+        if (flam_isStory(storiesList[storyIndex])) {
+            // Flam stories are interactive applications: not available in night mode
+            if (!storiesNightModeEnabled) {
+                callback_stories_audio_hook = NULL;
+                flam_start(storiesList[storyIndex]);
+                stories_flamCheckExit();
+            }
+            return;
+        }
         stories_load();
     } else {
         if (stories_nightMode_isPlaylistableAudio()) {
@@ -1174,6 +1227,9 @@ void stories_pause(void) {
     if (storiesCount == 0) {
         return;
     }
+    if (flam_isActive()) {
+        return stories_flamKey(FLAM_KEY_PAUSE);
+    }
     if (stories_nightMode_isPlaylistableAudio()) {
         stories_nightMode_addToPlaylist();
         stories_nightMode_start();
@@ -1197,6 +1253,11 @@ bool stories_home(void) {
         return true;
     }
 
+    if (flam_isActive()) {
+        stories_flamKey(FLAM_KEY_BACK);
+        return false;
+    }
+
     if (storyActionKey[0] == '\0' || storiesNightModePlaying) {
         callback_stories_audio_hook = NULL;
         audio_free_music();
@@ -1210,6 +1271,13 @@ bool stories_home(void) {
 
 void stories_save(void) {
     if (storiesCount == 0) {
+        return;
+    }
+
+    if (flam_isActive()) {
+        // the Flam story keeps its own progression: Telmi restarts on the stories list
+        flam_save();
+        stories_saveSession(APP_SAVEFILE);
         return;
     }
 
@@ -1256,6 +1324,11 @@ bool stories_callCallback(void) {
 }
 
 void stories_update(void) {
+    if (flam_isActive()) {
+        flam_update();
+        stories_flamCheckExit();
+        return;
+    }
     if (!stories_callCallback()) {
         stories_screenUpdate();
     }
