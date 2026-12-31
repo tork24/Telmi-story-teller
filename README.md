@@ -26,6 +26,21 @@ Then plug SD card of Telmi OS on your computer, it will be reconized by Telmi Sy
 
 <p align="center"><img src="https://telmi.fr/img/miyoo-screen-stories-en.png" alt="Telmi OS - buttons roles selecting story" /><img src="https://telmi.fr/img/miyoo-screen-story-en.png" alt="Telmi OS - buttons roles reading story" /><img src="https://telmi.fr/img/miyoo-screen-music-en.png" alt="Telmi OS - buttons roles playing music" /><img src="https://telmi.fr/img/miyoo-screen-album-en.png" alt="Telmi OS - buttons roles selecting music album" /></p>
 
+# Dossiers de catégories (Category folders)
+
+Telmi OS supporte le regroupement des histoires en **dossiers virtuels par catégorie**, configurables individuellement depuis Telmi Sync :
+
+- **Stockage sûr et rétro-compatible** : toutes les histoires restent **à plat** dans `/mnt/SDCARD/Stories/` (les sauvegardes FAH `/Saves/Stories/` et FLAM `/Saves/Flam/` sont intactes, et aucune donnée n'est supprimée par une version officielle de Telmi Sync).
+- **Configuration** :
+  - `/mnt/SDCARD/Categories/config.json` : définit quelles catégories apparaissent en dossier (`"grouped": true`), leur sous-dossier de médias (`"dir"`) et leur libellé audio personnalisé éventuel (`"label"`).
+  - `/mnt/SDCARD/Categories/<dir>/title.png` *(optionnel, 640×480)* : image du dossier (repli automatique sur la couverture de la 1re histoire si absente).
+  - `/mnt/SDCARD/Categories/<dir>/title.mp3` *(optionnel)* : annonce vocale du dossier.
+  - Paramètre global `"storyGroupByCategory"` dans `/mnt/SDCARD/Saves/.parameters` (activé par défaut).
+- **Commandes sur la console** :
+  - Les dossiers activés apparaissent **en premier à la racine** avec un badge indiquant le nombre d'histoires (en vue simple comme en vue mosaïque 3×3).
+  - **`A` / `B`** : ouvrir le dossier sélectionné.
+  - **`X` / `Y`** : revenir à la racine depuis un dossier.
+
 # Youtube videos
 
 ### Visitez notre chaîne Youtube pour découvrir et tout apprendre sur les fonctionnalités de Telmi

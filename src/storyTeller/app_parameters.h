@@ -13,6 +13,7 @@ static int app_parameters_screenOnInactivityTime = 120;
 static int app_parameters_screenOffInactivityTime = 300;
 static int app_parameters_musicInactivityTime = 3600;
 static bool app_parameters_storyDisplayTiles = false;
+static bool app_parameters_storyGroupByCategory = true;
 static bool app_parameters_storyDisableNightMode = false;
 static bool app_parameters_storyDisableTimeline = false;
 static bool app_parameters_musicDisableRepeatModes = false;
@@ -67,6 +68,10 @@ bool parameters_getStoryDisplayNine() {
     return app_parameters_storyDisplayTiles;
 }
 
+bool parameters_getStoryGroupByCategory(void) {
+    return app_parameters_storyGroupByCategory;
+}
+
 bool parameters_getStoryDisableNightMode() {
     return app_parameters_storyDisableNightMode;
 }
@@ -91,6 +96,9 @@ void parameters_init(void) {
         json_getInt(parameters, "musicInactivityTime", &app_parameters_musicInactivityTime);
         if (!cJSON_IsNull(cJSON_GetObjectItem(parameters, "storyDisplayTiles"))) {
             json_getBool(parameters, "storyDisplayTiles", &app_parameters_storyDisplayTiles);
+        }
+        if (!cJSON_IsNull(cJSON_GetObjectItem(parameters, "storyGroupByCategory"))) {
+            json_getBool(parameters, "storyGroupByCategory", &app_parameters_storyGroupByCategory);
         }
         if (!cJSON_IsNull(cJSON_GetObjectItem(parameters, "storyDisableNightMode"))) {
             json_getBool(parameters, "storyDisableNightMode", &app_parameters_storyDisableNightMode);

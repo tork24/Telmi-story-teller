@@ -23,6 +23,8 @@
 #define SYSTEM_RESOURCES "/mnt/SDCARD/.tmp_update/res/"
 #define STORIES_RESOURCES "/mnt/SDCARD/Stories/"
 #define STORIES_SAVES "/mnt/SDCARD/Saves/Stories/"
+#define CATEGORIES_RESOURCES "/mnt/SDCARD/Categories/"
+#define CATEGORIES_CONFIG_PATH "/mnt/SDCARD/Categories/config.json"
 
 #define STORIES_DISPLAY_MODE_SINGLE 0
 #define STORIES_DISPLAY_MODE_TILES 1
@@ -57,6 +59,22 @@ static char **storiesList = NULL;
 static bool *storiesHasSaveList = NULL;
 static int storiesCount = 0;
 static int storyIndex = 0;
+
+typedef struct {
+    bool isFolder;
+    int storyIndex;
+    char categoryKey[STR_MAX];
+    char folderDir[STR_MAX];
+    int firstStoryIndex;
+    int childCount;
+    int *childIndices;
+} StoryViewItem;
+
+static StoryViewItem *rootItems = NULL;
+static int rootCount = 0;
+static int activeFolderIndex = -1;
+static int rootViewIndex = 0;
+static int folderViewIndex = 0;
 
 static cJSON *storyJson = NULL;
 static bool hasInventory = false;
@@ -924,44 +942,266 @@ void stories_load(void) {
     stories_loadAction();
 }
 
+int stories_viewCount(void) {
+    if (activeFolderIndex >= 0 && activeFolderIndex < rootCount) {
+        return rootItems[activeFolderIndex].childCount;
+    }
+    return rootCount;
+}
+
+int *stories_viewIndexPtr(void) {
+    if (activeFolderIndex >= 0 && activeFolderIndex < rootCount) {
+        return &folderViewIndex;
+    }
+    return &rootViewIndex;
+}
+
+bool stories_viewIsFolder(int vIdx) {
+    return activeFolderIndex == -1 && vIdx >= 0 && vIdx < rootCount && rootItems[vIdx].isFolder;
+}
+
+int stories_viewStoryIndex(int vIdx) {
+    if (activeFolderIndex >= 0 && activeFolderIndex < rootCount) {
+        if (vIdx >= 0 && vIdx < rootItems[activeFolderIndex].childCount) {
+            return rootItems[activeFolderIndex].childIndices[vIdx];
+        }
+        return 0;
+    }
+    if (vIdx >= 0 && vIdx < rootCount) {
+        return rootItems[vIdx].storyIndex;
+    }
+    return 0;
+}
+
+void stories_syncViewToStoryIndex(int targetStoryIdx) {
+    for (int i = 0; i < rootCount; ++i) {
+        if (!rootItems[i].isFolder && rootItems[i].storyIndex == targetStoryIdx) {
+            activeFolderIndex = -1;
+            rootViewIndex = i;
+            folderViewIndex = 0;
+            return;
+        }
+        if (rootItems[i].isFolder) {
+            for (int k = 0; k < rootItems[i].childCount; ++k) {
+                if (rootItems[i].childIndices[k] == targetStoryIdx) {
+                    activeFolderIndex = i;
+                    rootViewIndex = i;
+                    folderViewIndex = k;
+                    return;
+                }
+            }
+        }
+    }
+    activeFolderIndex = -1;
+    rootViewIndex = 0;
+    folderViewIndex = 0;
+}
+
+void stories_getItemImageDir(int vIdx, char *outDir, size_t outDirLen) {
+    if (stories_viewIsFolder(vIdx)) {
+        StoryViewItem *item = &rootItems[vIdx];
+        char testPath[STR_MAX * 2];
+        snprintf(testPath, sizeof(testPath), "%s%s/title.png", CATEGORIES_RESOURCES, item->folderDir);
+        if (exists(testPath)) {
+            snprintf(outDir, outDirLen, "%s%s/", CATEGORIES_RESOURCES, item->folderDir);
+            return;
+        }
+        snprintf(outDir, outDirLen, "%s%s/", STORIES_RESOURCES, storiesList[item->firstStoryIndex]);
+        return;
+    }
+    snprintf(outDir, outDirLen, "%s%s/", STORIES_RESOURCES, storiesList[stories_viewStoryIndex(vIdx)]);
+}
+
+bool stories_getItemAudioDir(int vIdx, char *outDir, size_t outDirLen) {
+    if (stories_viewIsFolder(vIdx)) {
+        StoryViewItem *item = &rootItems[vIdx];
+        char testPath[STR_MAX * 2];
+        snprintf(testPath, sizeof(testPath), "%s%s/title.mp3", CATEGORIES_RESOURCES, item->folderDir);
+        if (exists(testPath)) {
+            snprintf(outDir, outDirLen, "%s%s/", CATEGORIES_RESOURCES, item->folderDir);
+            return true;
+        }
+        outDir[0] = '\0';
+        return false;
+    }
+    snprintf(outDir, outDirLen, "%s%s/", STORIES_RESOURCES, storiesList[stories_viewStoryIndex(vIdx)]);
+    return true;
+}
+
+static int compareRootItems(const void *a, const void *b) {
+    const StoryViewItem *ia = (const StoryViewItem *) a;
+    const StoryViewItem *ib = (const StoryViewItem *) b;
+    if (ia->isFolder != ib->isFolder) {
+        return ia->isFolder ? -1 : 1;
+    }
+    if (ia->isFolder) {
+        return strcmp(ia->categoryKey, ib->categoryKey);
+    }
+    return strcmp(storiesList[ia->storyIndex], storiesList[ib->storyIndex]);
+}
+
+void stories_freeView(void) {
+    if (rootItems != NULL) {
+        for (int i = 0; i < rootCount; ++i) {
+            if (rootItems[i].childIndices != NULL) {
+                free(rootItems[i].childIndices);
+            }
+        }
+        free(rootItems);
+        rootItems = NULL;
+    }
+    rootCount = 0;
+    activeFolderIndex = -1;
+    rootViewIndex = 0;
+    folderViewIndex = 0;
+}
+
+void stories_buildView(void) {
+    stories_freeView();
+    if (storiesCount == 0) {
+        return;
+    }
+
+    rootItems = (StoryViewItem *) calloc(storiesCount, sizeof(StoryViewItem));
+    if (rootItems == NULL) {
+        return;
+    }
+
+    cJSON *catConfig = parameters_getStoryGroupByCategory() ? json_load(CATEGORIES_CONFIG_PATH) : NULL;
+
+    for (int s = 0; s < storiesCount; ++s) {
+        bool grouped = false;
+        char cat[STR_MAX] = {'\0'};
+        char folderDir[STR_MAX] = {'\0'};
+
+        if (catConfig != NULL) {
+            char mdPath[STR_MAX * 2];
+            snprintf(mdPath, sizeof(mdPath), "%s%s/metadata.json", STORIES_RESOURCES, storiesList[s]);
+            cJSON *md = json_load(mdPath);
+            if (md != NULL) {
+                cJSON *catJson = cJSON_GetObjectItem(md, "category");
+                if (catJson != NULL && cJSON_IsString(catJson)) {
+                    const char *catStr = cJSON_GetStringValue(catJson);
+                    if (catStr != NULL && catStr[0] != '\0') {
+                        strncpy(cat, catStr, STR_MAX - 1);
+                        cat[STR_MAX - 1] = '\0';
+                        cJSON *cfgEntry = cJSON_GetObjectItem(catConfig, cat);
+                        if (cfgEntry != NULL && cJSON_IsObject(cfgEntry)) {
+                            bool isGrouped = false;
+                            if (json_getBool(cfgEntry, "grouped", &isGrouped) && isGrouped) {
+                                grouped = true;
+                                cJSON *dirJson = cJSON_GetObjectItem(cfgEntry, "dir");
+                                if (dirJson != NULL && cJSON_IsString(dirJson) && cJSON_GetStringValue(dirJson)[0] != '\0') {
+                                    strncpy(folderDir, cJSON_GetStringValue(dirJson), STR_MAX - 1);
+                                    folderDir[STR_MAX - 1] = '\0';
+                                } else {
+                                    strncpy(folderDir, cat, STR_MAX - 1);
+                                    folderDir[STR_MAX - 1] = '\0';
+                                }
+                            }
+                        }
+                    }
+                }
+                cJSON_Delete(md);
+            }
+        }
+
+        if (grouped) {
+            int fIdx = -1;
+            for (int r = 0; r < rootCount; ++r) {
+                if (rootItems[r].isFolder && strcmp(rootItems[r].categoryKey, cat) == 0) {
+                    fIdx = r;
+                    break;
+                }
+            }
+            if (fIdx == -1) {
+                fIdx = rootCount++;
+                rootItems[fIdx].isFolder = true;
+                rootItems[fIdx].storyIndex = -1;
+                strncpy(rootItems[fIdx].categoryKey, cat, STR_MAX - 1);
+                rootItems[fIdx].categoryKey[STR_MAX - 1] = '\0';
+                strncpy(rootItems[fIdx].folderDir, folderDir, STR_MAX - 1);
+                rootItems[fIdx].folderDir[STR_MAX - 1] = '\0';
+                rootItems[fIdx].firstStoryIndex = s;
+                rootItems[fIdx].childCount = 0;
+                rootItems[fIdx].childIndices = (int *) malloc(storiesCount * sizeof(int));
+            }
+            if (rootItems[fIdx].childIndices != NULL) {
+                rootItems[fIdx].childIndices[rootItems[fIdx].childCount++] = s;
+            }
+        } else {
+            int rIdx = rootCount++;
+            rootItems[rIdx].isFolder = false;
+            rootItems[rIdx].storyIndex = s;
+            rootItems[rIdx].firstStoryIndex = s;
+            rootItems[rIdx].childCount = 0;
+            rootItems[rIdx].childIndices = NULL;
+        }
+    }
+
+    if (catConfig != NULL) {
+        cJSON_Delete(catConfig);
+    }
+
+    if (rootCount > 1) {
+        qsort(rootItems, rootCount, sizeof(StoryViewItem), compareRootItems);
+    }
+}
+
 void stories_title_single(void) {
-    char story_path[STR_MAX];
-    sprintf(story_path, "%s%s/", STORIES_RESOURCES, storiesList[storyIndex]);
+    int curVIdx = *stories_viewIndexPtr();
+    char img_path[STR_MAX * 2];
+    stories_getItemImageDir(curVIdx, img_path, sizeof(img_path));
     video_drawRectangle(0, 0, 640, 480, 0, 0, 0);
-    video_screenAddImage(story_path, "title.png", 0, 0, 640);
-    if (!storiesNightModeEnabled && storiesHasSaveList[storyIndex]) {
+    video_screenAddImage(img_path, "title.png", 0, 0, 640);
+    if (stories_viewIsFolder(curVIdx)) {
+        char countStr[16];
+        snprintf(countStr, sizeof(countStr), "%i", rootItems[curVIdx].childCount);
+        video_drawRectangle(554, 14, 72, 36, 255, 186, 0);
+        video_drawRectangle(557, 17, 66, 30, 14, 20, 44);
+        video_screenWriteFont(countStr, fontBold20, colorWhite, 590, 20, SDL_ALIGN_CENTER);
+    } else if (!storiesNightModeEnabled && storiesHasSaveList[stories_viewStoryIndex(curVIdx)]) {
         video_screenAddImage(SYSTEM_RESOURCES, "storytellerResumeStory.png", 15, 15, 48);
     }
     video_applyToVideo();
 }
 
 void stories_title_tile(int base, int pos) {
-    int sIndex = base + pos;
+    int vIndex = base + pos;
+    int viewCount = stories_viewCount();
 
-    if (sIndex >= storiesCount) {
+    if (vIndex >= viewCount) {
         return;
     }
 
     int x = 33 + (pos % 3) * 201;
     int y = 28 + (pos / 3) * 148;
 
-    if (storyIndex == sIndex) {
+    if (*stories_viewIndexPtr() == vIndex) {
         video_drawRectangle(x - 5, y - 5, 181, 138, 255, 186, 0);
     }
-    char story_path[STR_MAX];
-    sprintf(story_path, "%s%s/", STORIES_RESOURCES, storiesList[sIndex]);
+    char img_path[STR_MAX * 2];
+    stories_getItemImageDir(vIndex, img_path, sizeof(img_path));
     video_drawRectangle(x, y, 171, 128, 0, 0, 0);
-    video_screenAddImage(story_path, "title.png", x, y, 171);
-    if (!storiesNightModeEnabled && storiesHasSaveList[sIndex]) {
+    video_screenAddImage(img_path, "title.png", x, y, 171);
+    if (stories_viewIsFolder(vIndex)) {
+        char countStr[16];
+        snprintf(countStr, sizeof(countStr), "%i", rootItems[vIndex].childCount);
+        video_drawRectangle(x + 129, y + 5, 37, 24, 255, 186, 0);
+        video_drawRectangle(x + 131, y + 7, 33, 20, 14, 20, 44);
+        video_screenWriteFont(countStr, fontRegular16, colorWhite, x + 147, y + 8, SDL_ALIGN_CENTER);
+    } else if (!storiesNightModeEnabled && storiesHasSaveList[stories_viewStoryIndex(vIndex)]) {
         video_screenAddImage(SYSTEM_RESOURCES, "storytellerResumeStory.png", x + 5, y + 5, 48);
     }
 }
 
 void stories_title_tiles(void) {
-    int page = storyIndex / 9;
+    int viewCount = stories_viewCount();
+    int curVIdx = *stories_viewIndexPtr();
+    int page = curVIdx / 9;
     int baseIndex = page * 9;
     char writePage[STR_MAX];
-    sprintf(writePage, "%i / %i", storyIndex + 1, storiesCount);
+    snprintf(writePage, sizeof(writePage), "%i / %i", curVIdx + 1, viewCount);
 
     video_screenAddImage(SYSTEM_RESOURCES, "storiesTiles.png", 0, 0, 640);
     stories_title_tile(baseIndex, 0);
@@ -976,29 +1216,41 @@ void stories_title_tiles(void) {
     if (storiesNightModeEnabled) {
         stories_nightMode_screenDisplayCount();
     }
+    if (activeFolderIndex >= 0 && activeFolderIndex < rootCount) {
+        video_screenWriteFont(rootItems[activeFolderIndex].categoryKey, fontRegular16, colorWhite60, 34, 456, SDL_ALIGN_LEFT);
+    }
     video_screenWriteFont(writePage, fontRegular16, colorWhite60, 606, 456, SDL_ALIGN_RIGHT);
     video_applyToVideo();
 }
 
 void stories_title(void) {
-    if (storiesCount == 0) {
+    int viewCount = stories_viewCount();
+    if (storiesCount == 0 || viewCount == 0) {
         video_displayImage(SYSTEM_RESOURCES, "noStory.png");
         return;
     }
 
-    if (storyIndex < 0) {
-        storyIndex = storiesCount - 1;
-    } else if (storyIndex >= storiesCount) {
-        storyIndex = 0;
+    int *idxPtr = stories_viewIndexPtr();
+    if (*idxPtr < 0) {
+        *idxPtr = viewCount - 1;
+    } else if (*idxPtr >= viewCount) {
+        *idxPtr = 0;
+    }
+
+    if (!stories_viewIsFolder(*idxPtr)) {
+        storyIndex = stories_viewStoryIndex(*idxPtr);
     }
 
     stories_autosleep_unlock();
     storyAutoplay = false;
     storyTime = 0;
 
-    char story_path[STR_MAX];
-    sprintf(story_path, "%s%s/", STORIES_RESOURCES, storiesList[storyIndex]);
-    audio_play(story_path, "title.mp3", storyTime, false);
+    char audio_path[STR_MAX * 2];
+    if (stories_getItemAudioDir(*idxPtr, audio_path, sizeof(audio_path))) {
+        audio_play(audio_path, "title.mp3", storyTime, false);
+    } else {
+        audio_free_music();
+    }
     callback_stories_audio_hook = NULL;
 
     storyScreenEnabled = true;
@@ -1042,7 +1294,7 @@ void stories_setMode(int dm) {
 
 void stories_changeTitle(int direction) {
     if (!storyAutoplay && storyActionKey[0] == '\0') {
-        storyIndex += direction;
+        *stories_viewIndexPtr() += direction;
         stories_title();
     }
 }
@@ -1189,6 +1441,14 @@ void stories_ok() {
     }
 
     if (storyActionKey[0] == '\0') {
+        int curVIdx = *stories_viewIndexPtr();
+        if (stories_viewIsFolder(curVIdx)) {
+            activeFolderIndex = curVIdx;
+            folderViewIndex = 0;
+            stories_title();
+            return;
+        }
+        storyIndex = stories_viewStoryIndex(curVIdx);
         if (flam_isStory(storiesList[storyIndex])) {
             // Flam stories are interactive applications: not available in night mode
             if (!storiesNightModeEnabled) {
@@ -1259,6 +1519,13 @@ bool stories_home(void) {
     }
 
     if (storyActionKey[0] == '\0' || storiesNightModePlaying) {
+        if (!storiesNightModePlaying && storyActionKey[0] == '\0' && activeFolderIndex != -1) {
+            callback_stories_audio_hook = NULL;
+            audio_free_music();
+            activeFolderIndex = -1;
+            stories_title();
+            return false;
+        }
         callback_stories_audio_hook = NULL;
         audio_free_music();
         stories_nightMode_reset();
@@ -1336,6 +1603,7 @@ void stories_update(void) {
 
 void stories_init(void) {
     if (storiesList != NULL) {
+        activeFolderIndex = -1;
         return stories_title();
     }
     video_displayImage(SYSTEM_RESOURCES, "loadingStories.png");
@@ -1400,11 +1668,16 @@ void stories_init(void) {
     }
     closedir(d);
 
+    stories_buildView();
+
     if (stories_loadSession(APP_SAVEFILE)) {
         if (storiesNightModeEnabled) {
             return stories_nightMode_resume();
-        } else if (storyActionKey[0] != '\0') {
-            return stories_load();
+        } else {
+            stories_syncViewToStoryIndex(storyIndex);
+            if (storyActionKey[0] != '\0') {
+                return stories_load();
+            }
         }
     }
     stories_title();
